@@ -16,6 +16,7 @@ import MiniPieChart      from '../components/charts/MiniPieChart'
 import ComparisonBarChart from '../components/charts/ComparisonBarChart'
 import PeriodOverlayChart from '../components/charts/PeriodOverlayChart'
 import GenerateDeckModal from '../components/GenerateDeckModal'
+import { dashboardExportUrl } from '../api'
 import {
   Card as KoneCard, MetricCard, SegmentCard, stickyFilterCard,
   activeFilterPillStyle, INTER, KONE_FONT, NPS_BUCKET_STYLES, cardHeadingStyle,
@@ -368,6 +369,42 @@ export default function DashboardPage({ sessionId, onSessionExpired, onOpenExper
               labelA={labelA} labelB={labelB} unitLabel="Month" height={320} />
           : <StackedColumnChart data={monthly} xKey="label" height={320} />}
       </Card>
+
+      {/* Download — the period, as a workbook ──────────────────────────────
+           Sixteen sheets of what this page shows, scoped to exactly the dates
+           and filters it is showing. An export that quietly covered something
+           else would be worse than none: somebody would put it in a deck. */}
+      <div style={{
+        background: '#f3eee6', borderRadius: 12, padding: '18px 20px',
+        display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+        gap: 16, flexWrap: 'wrap',
+      }}>
+        <div>
+          <h3 style={{ ...cardHeadingStyle('#141414'), fontSize: 14, fontWeight: 700,
+                       margin: 0, textTransform: 'none' }}>Download this period</h3>
+          <p style={{ fontSize: 12, color: '#6e6e6e', margin: '4px 0 0', fontFamily: INTER }}>
+            Created and closed, by area, frontline, service, specialist and requester,
+            plus SLA, turnaround, ageing, estimated effort and every ticket —
+            for {labelForRange(range.from, range.to) || 'all time'}
+            {activeFilters.length > 0 && ` · ${activeFilters.join(' · ')}`}.
+          </p>
+        </div>
+        <a href={sessionId ? dashboardExportUrl(sessionId, {
+             dateFrom: range.from, dateTo: range.to, filters,
+           }) : undefined}
+           style={{
+             background: '#1450f5', color: '#fff', border: 'none', borderRadius: 8,
+             padding: '9px 18px', fontSize: 13, fontWeight: 700, cursor: 'pointer',
+             fontFamily: INTER, whiteSpace: 'nowrap', textDecoration: 'none',
+             display: 'flex', alignItems: 'center', gap: 6,
+           }}>
+          Download Excel
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+               strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M12 3v13"/><polyline points="7 11 12 16 17 11"/><path d="M5 21h14"/>
+          </svg>
+        </a>
+      </div>
 
       {/* Experimental Reports */}
       <div style={{

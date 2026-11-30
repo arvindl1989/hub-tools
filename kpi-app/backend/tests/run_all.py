@@ -50,6 +50,8 @@ TESTS = [
      "the survey scored, and joined to the tickets behind it"),
     ("NPI page", "test_npi_page.py",
      "every count opens its people, and every column sorts"),
+    ("dashboard export", "test_dashboard_export.py",
+     "the period as a workbook, covering exactly what the page covers"),
     ("Power BI model", "test_powerbi_model.py",
      "every definition already a column, agreeing with the app's own pages"),
     ("SN Master export", "test_sn_master_export.py",

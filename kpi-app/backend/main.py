@@ -4179,6 +4179,255 @@ def powerbi_table_csv(table: str, sid: str = ""):
                                       f'attachment; filename="{table}.csv"'})
 
 
+# ── The Dashboard's period, as a workbook ────────────────────────────────────
+# One file answering what the page answers: how much came in, how much went
+# out, and where it came from. Scoped to exactly the filters and the dates the
+# page is showing, because an export that quietly covers something else is
+# worse than no export — somebody will put it in a deck.
+#
+# Created and closed are counted separately and never added. A ticket raised in
+# the period and closed after it is one of each, and a single "requests" column
+# would hide which.
+def _dash_breakdown(scoped: pd.DataFrame, closed_in: pd.DataFrame,
+                    col: str, label: str) -> pd.DataFrame:
+    # Named up front so an empty result still has its shape. A date range with
+    # nothing in it is an ordinary thing for somebody to pick, and it used to
+    # take the whole export down with a KeyError on a column that was never
+    # created.
+    cols = [label, "Created", "Closed in period", "Still open",
+            "Requesters", "Share of created %"]
+    if col not in scoped.columns:
+        return pd.DataFrame(columns=cols)
+    created = scoped.groupby(col).size()
+    closed = closed_in.groupby(col).size() if col in closed_in.columns else pd.Series(dtype=int)
+    still_open = (scoped[scoped["is_active"]].groupby(col).size()
+                  if "is_active" in scoped.columns else pd.Series(dtype=int))
+    users = (scoped.groupby(col)["ticket_creator"].nunique()
+             if "ticket_creator" in scoped.columns else pd.Series(dtype=int))
+    total = int(created.sum()) or 1
+    rows = []
+    for name in sorted(set(created.index) | set(closed.index)):
+        rows.append({
+            label: str(name),
+            "Created": int(created.get(name, 0)),
+            "Closed in period": int(closed.get(name, 0)),
+            "Still open": int(still_open.get(name, 0)),
+            "Requesters": int(users.get(name, 0)),
+            "Share of created %": round(int(created.get(name, 0)) / total * 100, 1),
+        })
+    if not rows:
+        return pd.DataFrame(columns=cols)
+    return pd.DataFrame(rows).sort_values("Created", ascending=False, ignore_index=True)
+
+
+@app.get("/api/sessions/{sid}/dashboard-export")
+def dashboard_export(sid: str, date_from: str = "", date_to: str = "",
+                     assigned_to: str = "", team: str = "", area: str = "",
+                     sub_category: str = ""):
+    """Everything the Dashboard shows for the selected period, as one workbook."""
+    df = _get_session(sid)
+    base = _apply_dim_filters(df, assigned_to=assigned_to, team=team, area=area,
+                              sub_category=sub_category)
+    scoped = _filter_by_range(base, "created_date", date_from, date_to)
+
+    # Closed inside the window, which is a different set from raised inside it.
+    closed_in = base
+    if "closed_date" in base.columns:
+        closed_in = _filter_by_range(base.dropna(subset=["closed_date"]),
+                                     "closed_date", date_from, date_to)
+    else:
+        closed_in = base.iloc[0:0]
+
+    states = scoped["state"].value_counts() if "state" in scoped.columns else pd.Series(dtype=int)
+    period = (f"{date_from or 'the first request'} to {date_to or 'the last'}")
+    applied = ", ".join(f"{k} = {v}" for k, v in
+                        (("Specialist", assigned_to), ("Frontline", team),
+                         ("Area", area), ("Service", sub_category)) if v) or "none"
+
+    summary = pd.DataFrame([{"Figure": k, "Value": v} for k, v in [
+        ("Period", period),
+        ("Filters applied", applied),
+        ("Built", pd.Timestamp.now().strftime("%Y-%m-%d %H:%M")),
+        ("", ""),
+        ("Requests created in period", int(len(scoped))),
+        ("Requests closed in period", int(len(closed_in))),
+        ("Net change", int(len(scoped)) - int(len(closed_in))),
+        ("Still open, of those created", int(scoped["is_active"].sum())
+         if "is_active" in scoped.columns else ""),
+        ("", " "),
+        ("Closed Completed", int(states.get("Closed Completed", 0))),
+        ("Closed Rejected", int(states.get("Closed Rejected", 0))),
+        ("Unique ticket numbers", int(scoped["ticket_number"].nunique())
+         if "ticket_number" in scoped.columns else ""),
+        ("Requesters", int(scoped["ticket_creator"].nunique())
+         if "ticket_creator" in scoped.columns else ""),
+        ("Frontlines", int(scoped["team"].nunique()) if "team" in scoped.columns else ""),
+        ("Specialists", int(scoped["assigned_to"].nunique())
+         if "assigned_to" in scoped.columns else ""),
+        ("", "  "),
+        ("Median days to close", round(float(
+            (closed_in["closed_date"] - closed_in["created_date"]).dt.days.median()), 1)
+         if len(closed_in) and "created_date" in closed_in.columns else ""),
+        ("Closed against created %", round(len(closed_in) / len(scoped) * 100, 1)
+         if len(scoped) else ""),
+    ]])
+
+    # Month by month: raised and finished, side by side.
+    months = pd.DataFrame()
+    if "created_date" in scoped.columns:
+        made = scoped.groupby(scoped["created_date"].dt.strftime("%Y-%m")).size()
+        done = (closed_in.groupby(closed_in["closed_date"].dt.strftime("%Y-%m")).size()
+                if len(closed_in) else pd.Series(dtype=int))
+        months = pd.DataFrame([{"Month": m, "Created": int(made.get(m, 0)),
+                                "Closed": int(done.get(m, 0)),
+                                "Net": int(made.get(m, 0)) - int(done.get(m, 0))}
+                               for m in sorted(set(made.index) | set(done.index))])
+
+    # ── Week by week, for a period too short for months to say anything ─────
+    weeks = pd.DataFrame()
+    if "created_date" in scoped.columns and len(scoped):
+        wk = lambda d: d.dt.to_period("W").astype(str).str.slice(0, 10)   # noqa: E731
+        made_w = scoped.groupby(wk(scoped["created_date"])).size()
+        done_w = (closed_in.groupby(wk(closed_in["closed_date"])).size()
+                  if len(closed_in) else pd.Series(dtype=int))
+        weeks = pd.DataFrame([{"Week beginning": w, "Created": int(made_w.get(w, 0)),
+                               "Closed": int(done_w.get(w, 0)),
+                               "Net": int(made_w.get(w, 0)) - int(done_w.get(w, 0))}
+                              for w in sorted(set(made_w.index) | set(done_w.index))])
+
+    # ── Two crosstabs: who asks for what, and who handles what ──────────────
+    def _matrix(row_col: str, label: str) -> pd.DataFrame:
+        if not {row_col, "sub_category"} <= set(scoped.columns) or scoped.empty:
+            return pd.DataFrame()
+        m = pd.crosstab(scoped[row_col], scoped["sub_category"])
+        m.insert(0, "Total", m.sum(axis=1))
+        m = m.sort_values("Total", ascending=False)
+        return m.rename_axis(label).reset_index()
+
+    # ── SLA, per service ────────────────────────────────────────────────────
+    sla = pd.DataFrame()
+    if "sla_due_date" in scoped.columns and len(scoped):
+        today = pd.Timestamp(date.today())
+        w = scoped.copy()
+        w["_end"] = w["closed_date"].fillna(today) if "closed_date" in w.columns else today
+        w["_has_sla"] = w["sla_due_date"].notna()
+        w["_late"] = w["_has_sla"] & (w["_end"] > w["sla_due_date"])
+        w["_over"] = [(e - d).days if (pd.notna(d) and e > d) else 0
+                      for e, d in zip(w["_end"], w["sla_due_date"])]
+        g = w[w["_has_sla"]].groupby("sub_category") if "sub_category" in w.columns else None
+        if g is not None:
+            sla = pd.DataFrame([{
+                "Service": str(k),
+                "With an SLA": int(len(v)),
+                "Met": int((~v["_late"]).sum()),
+                "Breached": int(v["_late"].sum()),
+                "Met %": round(float((~v["_late"]).mean() * 100), 1),
+                "Avg days over, when late": round(float(v.loc[v["_late"], "_over"].mean()), 1)
+                if v["_late"].any() else 0,
+                "Worst days over": int(v["_over"].max()),
+            } for k, v in g]).sort_values("Breached", ascending=False, ignore_index=True)
+
+    # ── How long things took, and how old the open work is ──────────────────
+    turnaround = pd.DataFrame()
+    if len(closed_in) and {"created_date", "closed_date"} <= set(closed_in.columns):
+        t = closed_in.copy()
+        t["_days"] = (t["closed_date"] - t["created_date"]).dt.days
+        if "sub_category" in t.columns:
+            turnaround = pd.DataFrame([{
+                "Service": str(k), "Closed": int(len(v)),
+                "Median days": round(float(v["_days"].median()), 1),
+                "Average days": round(float(v["_days"].mean()), 1),
+                "Fastest": int(v["_days"].min()), "Slowest": int(v["_days"].max()),
+            } for k, v in t.groupby("sub_category")]).sort_values(
+                "Median days", ascending=False, ignore_index=True)
+
+    bands = [("0–7 days", 0, 7), ("8–30 days", 8, 30),
+             ("31–90 days", 31, 90), ("Over 90 days", 91, 10 ** 6)]
+    age = pd.Series(dtype=float)
+    if {"is_active", "created_date"} <= set(scoped.columns):
+        op = scoped[scoped["is_active"]]
+        if len(op):
+            age = (pd.Timestamp(date.today()) - op["created_date"]).dt.days
+    # The bands are always listed, zero-filled. A band missing because nothing
+    # is open reads the same as a band somebody forgot to include.
+    ageing = pd.DataFrame([{
+        "Age": name,
+        "Still open": int(((age >= lo) & (age <= hi)).sum()) if len(age) else 0,
+    } for name, lo, hi in bands])
+
+    # ── What the work is reckoned to have cost ──────────────────────────────
+    effort = pd.DataFrame()
+    if "est_hours" in scoped.columns and len(scoped):
+        for col, label in (("sub_category", "Service"), ("assigned_to", "Specialist")):
+            if col not in scoped.columns:
+                continue
+            part = pd.DataFrame([{
+                "Grouped by": label, "Name": str(k), "Requests": int(len(v)),
+                "Estimated hours": round(float(v["est_hours"].fillna(0).sum()), 1),
+                "Estimated days": round(float(v["est_hours"].fillna(0).sum()) / 8, 1),
+            } for k, v in scoped.groupby(col)])
+            effort = pd.concat([effort, part.sort_values(
+                "Estimated hours", ascending=False)], ignore_index=True)
+
+    wanted = ["ticket_number", "short_description", "ticket_creator", "assigned_to",
+              "team", "area", "sub_category", "state", "created_date", "closed_date",
+              "sla_due_date", "est_hours"]
+    tickets = scoped[[c for c in wanted if c in scoped.columns]].copy()
+    tickets.columns = [c.replace("_", " ").title() for c in tickets.columns]
+
+    sheets = [
+        ("Summary", summary),
+        ("By area", _dash_breakdown(scoped, closed_in, "area", "Area")),
+        ("By frontline", _dash_breakdown(scoped, closed_in, "team", "Frontline")),
+        ("By service", _dash_breakdown(scoped, closed_in, "sub_category", "Service")),
+        ("By specialist", _dash_breakdown(scoped, closed_in, "assigned_to", "Specialist")),
+        ("By requester", _dash_breakdown(scoped, closed_in, "ticket_creator", "Requester")),
+        ("By state", states.rename_axis("State").reset_index(name="Requests")),
+        ("By month", months),
+        ("By week", weeks),
+        ("Frontline x service", _matrix("team", "Frontline")),
+        ("Specialist x service", _matrix("assigned_to", "Specialist")),
+        ("SLA", sla),
+        ("Turnaround", turnaround),
+        ("Ageing of open work", ageing),
+        ("Estimated effort", effort),
+        ("Tickets", tickets),
+    ]
+
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="xlsxwriter",
+                        datetime_format="yyyy-mm-dd", date_format="yyyy-mm-dd") as writer:
+        book = writer.book
+        head = book.add_format({"bold": True, "bg_color": "#1450f5", "font_color": "#ffffff",
+                                "border": 0, "valign": "vcenter"})
+        for name, frame in sheets:
+            if frame is None or not len(frame.columns):
+                frame = pd.DataFrame({"Nothing to report": [
+                    "No rows for this period and these filters."]})
+            elif not len(frame):
+                frame = pd.DataFrame([{c: "" for c in frame.columns}])
+                frame.iloc[0, 0] = "No rows for this period and these filters."
+            frame.to_excel(writer, sheet_name=name, index=False, startrow=1, header=False)
+            ws = writer.sheets[name]
+            for i, col in enumerate(frame.columns):
+                ws.write(0, i, str(col), head)
+                # Wide enough for the content, capped so one long summary does
+                # not push every other column off the screen.
+                width = max(len(str(col)) + 2,
+                            *(len(str(v)) + 2 for v in frame[col].head(200))) \
+                    if len(frame) else len(str(col)) + 2
+                ws.set_column(i, i, min(max(width, 10), 46))
+            ws.freeze_panes(1, 0)
+            if len(frame):
+                ws.autofilter(0, 0, len(frame), max(len(frame.columns) - 1, 0))
+    buf.seek(0)
+    tag = (date_to or date_from or date.today().isoformat())[:10]
+    return StreamingResponse(
+        buf, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition":
+                 f'attachment; filename="marketing-hub-dashboard-{tag}.xlsx"'})
+
+
 @app.get("/api/sessions/{sid}/growth-forecast")
 def growth_forecast(sid: str, growth: float = 10.0, base_year: Optional[int] = None,
                     target_year: Optional[int] = None):

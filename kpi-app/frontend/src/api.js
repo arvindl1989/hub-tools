@@ -454,3 +454,14 @@ export async function getNpiPerson(sid, name) {
                                     { params: { name } })
   return data
 }
+
+// The Dashboard's period as a workbook. Returned as a blob rather than JSON,
+// so it is fetched here and handed to the browser as a download.
+export function dashboardExportUrl(sid, { dateFrom, dateTo, filters = {} } = {}) {
+  const q = new URLSearchParams(_clean({
+    date_from: dateFrom, date_to: dateTo,
+    assigned_to: filters.assigned_to, team: filters.team,
+    area: filters.area, sub_category: filters.sub_category,
+  }))
+  return `${client.defaults.baseURL}/sessions/${sid}/dashboard-export?${q}`
+}
