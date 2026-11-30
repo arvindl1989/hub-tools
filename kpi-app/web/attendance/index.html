@@ -317,6 +317,40 @@
         <button id="repeatApplyBtn" class="btn-primary">Apply to every matching day</button>
       </div>
 
+      <!-- Closing a period. The same thing the last fortnight of December is,
+           but added here rather than in the file, so a month can be signed off
+           without a deploy. Behind a password because it stops other people
+           editing: anyone who can open it can close the month on everybody. -->
+      <button id="toggleLockBtn" class="btn-blue">Lock Dates</button>
+      <div id="lockContainer" style="display:none;">
+        <div id="lockGate">
+          <div class="control-group">
+            <label>Password</label>
+            <input type="password" id="lockPassword" class="note-input"
+                   placeholder="Password" autocomplete="off">
+          </div>
+          <button id="lockUnlockBtn" class="btn-primary" style="margin:0;">Unlock</button>
+          <div id="lockGateMsg" style="font-size:0.72rem; color:#c0305a; margin-top:7px;"></div>
+        </div>
+        <div id="lockEditor" style="display:none;">
+          <div class="control-group">
+            <label>From</label>
+            <input type="date" id="lockFrom" class="note-input">
+          </div>
+          <div class="control-group">
+            <label>To</label>
+            <input type="date" id="lockTo" class="note-input">
+          </div>
+          <div class="control-group">
+            <label>Reason</label>
+            <input type="text" id="lockWhy" class="note-input"
+                   placeholder="e.g. November 2026 signed off">
+          </div>
+          <button id="lockAddBtn" class="btn-primary" style="margin:0;">Lock these dates</button>
+          <div id="lockList" style="margin-top:13px;"></div>
+        </div>
+      </div>
+
       <div style="height:1px; background:rgba(0,0,0,0.1); margin:18px 0;"></div>
       <button id="toggleNoteEditBtn" class="btn-green">Add / Edit Note</button>
       <div id="noteEditorContainer">
@@ -486,12 +520,21 @@
     // locked days out before it writes. A selection made before the lock
     // existed, or carried over from another month, would otherwise walk
     // straight through a check that only lived in the click handler.
-    const LOCKED_PERIODS = [
-      { from: '2026-12-18', to: '2026-12-31', why: 'December 2026 closed' },
+    // Periods closed in the file. These stay whatever the database says,
+    // because a lock that disappears when the connection does is not a lock —
+    // Firebase queues writes made offline and flushes them on reconnect, so a
+    // day edited while the stored periods had not loaded would still land.
+    const BASE_LOCKS = [
+      { from: '2026-12-18', to: '2026-12-31', why: 'December 2026 closed', fixed: true },
     ];
+    // Periods closed from the Lock Dates panel, kept in the database so they
+    // hold for everyone rather than for whoever set them.
+    let storedLocks = [];
+
+    const allLocks = () => BASE_LOCKS.concat(storedLocks);
 
     function lockOn(dateStr) {
-      return LOCKED_PERIODS.find(p => dateStr >= p.from && dateStr <= p.to) || null;
+      return allLocks().find(p => dateStr >= p.from && dateStr <= p.to) || null;
     }
     const isLocked = (dateStr) => lockOn(dateStr) !== null;
 
@@ -965,6 +1008,103 @@
             + (m.kept.length ? `, left ${m.kept.length} as they were` : '') + '.');
     };
     document.getElementById('toggleMultiSelectBtn').onclick = function() { multiSelectMode=!multiSelectMode; selectedDates=[]; renderCalendar(); };
+    // ── Lock Dates ──────────────────────────────────────────────────────────
+    // Client-side, like the rest of this page's gates: it keeps the panel shut
+    // against somebody passing the keyboard, not against anyone who opens the
+    // bundle. The lock it sets is real for everybody, though — it lives in the
+    // database and every write path checks it.
+    const LOCK_PASSWORD = 'Whiteshadows';
+    const lockUnlocked = () => sessionStorage.getItem('attendanceLockUnlocked') === 'true';
+
+    function showLockPanel() {
+      const open = lockUnlocked();
+      document.getElementById('lockGate').style.display = open ? 'none' : '';
+      document.getElementById('lockEditor').style.display = open ? '' : 'none';
+      if (open) renderLockList();
+    }
+
+    function renderLockList() {
+      const box = document.getElementById('lockList');
+      if (!box) return;
+      const rows = allLocks();
+      box.innerHTML = '<label style="font-size:0.72rem; font-weight:700; display:block;'
+                    + ' margin-bottom:6px;">Closed periods</label>'
+        + rows.map(p => {
+            const span = p.from === p.to ? p.from : `${p.from} → ${p.to}`;
+            // The built-in one has no Remove. It is in the file, and a button
+            // that looked as though it removed it would be lying.
+            const action = p.fixed
+              ? '<span style="color:#9c9c9c; font-size:0.68rem;">built in</span>'
+              : `<button data-unlock="${p.id}" title="Open these dates again"
+                   style="background:none; border:none; color:#c0305a; cursor:pointer;
+                          font-size:0.95rem; line-height:1; padding:0 2px;">&times;</button>`;
+            return `<div style="display:flex; align-items:center; gap:8px;
+                                padding:5px 0; border-bottom:1px solid rgba(0,0,0,0.06);">
+                      <div style="flex:1; min-width:0;">
+                        <div style="font-size:0.74rem; font-weight:700;">${span}</div>
+                        <div style="font-size:0.68rem; color:#6e6e6e; overflow:hidden;
+                                    text-overflow:ellipsis; white-space:nowrap;"
+                             title="${(p.why || '').replace(/"/g, '&quot;')}">${p.why || ''}</div>
+                      </div>${action}
+                    </div>`;
+          }).join('');
+      box.querySelectorAll('[data-unlock]').forEach(b => {
+        b.onclick = () => {
+          const hit = storedLocks.find(x => x.id === b.dataset.unlock);
+          if (!hit) return;
+          if (!confirm(`Open ${hit.from} to ${hit.to} for editing again?`)) return;
+          remove(ref(db, `lockedPeriods/${hit.id}`));
+          push(ref(db, 'logs'), { timestamp: Date.now(),
+            details: `Unlocked ${hit.from} to ${hit.to}` });
+        };
+      });
+    }
+
+    document.getElementById('toggleLockBtn').onclick = function () {
+      const box = document.getElementById('lockContainer');
+      const open = box.style.display === 'none';
+      box.style.display = open ? 'block' : 'none';
+      this.classList.toggle('on', open);
+      if (open) { showLockPanel(); document.getElementById('lockPassword').value = ''; }
+    };
+
+    document.getElementById('lockUnlockBtn').onclick = () => {
+      const given = document.getElementById('lockPassword').value;
+      if (given !== LOCK_PASSWORD) {
+        document.getElementById('lockGateMsg').textContent = 'Not that one.';
+        return;
+      }
+      sessionStorage.setItem('attendanceLockUnlocked', 'true');
+      document.getElementById('lockGateMsg').textContent = '';
+      document.getElementById('lockPassword').value = '';
+      showLockPanel();
+    };
+    document.getElementById('lockPassword').addEventListener('keydown', e => {
+      if (e.key === 'Enter') document.getElementById('lockUnlockBtn').click();
+    });
+
+    document.getElementById('lockAddBtn').onclick = () => {
+      if (!lockUnlocked()) return;
+      const from = document.getElementById('lockFrom').value;
+      const to   = document.getElementById('lockTo').value || from;
+      const why  = document.getElementById('lockWhy').value.trim();
+      if (!from) return alert('Pick a date to lock from.');
+      if (to < from) return alert('The end date is before the start date.');
+      // Said before it happens, with the count, because closing a period is
+      // the one action here nobody can undo by clicking a day again.
+      const marked = Object.keys(attendanceData)
+        .filter(k => k >= from && k <= to).length;
+      if (!confirm(`Lock ${from} to ${to}?\n\n`
+                   + `${marked} day${marked === 1 ? '' : 's'} in that span already have `
+                   + `attendance on them. Nothing is changed or deleted — they simply `
+                   + `stop being editable, for everyone.`)) return;
+      const id = `L${Date.now().toString(36)}`;
+      set(ref(db, `lockedPeriods/${id}`), { from, to, why: why || `${from} to ${to} closed` });
+      push(ref(db, 'logs'), { timestamp: Date.now(),
+        details: `Locked ${from} to ${to}${why ? ` — ${why}` : ''}` });
+      document.getElementById('lockWhy').value = '';
+    };
+
     document.getElementById('toggleNoteEditBtn').onclick = function() { editMode=!editMode; updateEditor(); };
     document.getElementById('saveImpNoteBtn').onclick = () => {
       const notes=[document.getElementById('noteInput1').value,document.getElementById('noteInput2').value,document.getElementById('noteInput3').value];
@@ -1002,6 +1142,13 @@
     employees.forEach(e => { if (e!=='Pooja V') document.getElementById('employeeSelect').add(new Option(e,e)); });
     onValue(ref(db,'attendance'),s=>{ attendanceData=s.val()||{}; document.getElementById('loader').style.display='none'; renderCalendar(); });
     onValue(ref(db,'importantNotes'),s=>{ notesData=s.val()||{}; renderCalendar(); });
+    onValue(ref(db,'lockedPeriods'), s => {
+      const v = s.val() || {};
+      storedLocks = Object.entries(v).map(([id, p]) => ({ id, ...p }))
+        .filter(p => p.from && p.to)
+        .sort((a, b) => a.from.localeCompare(b.from));
+      renderCalendar(); renderLockList();
+    });
     onValue(ref(db,'logs'),s=>{ logsData=[]; if(s.exists()){ const v=s.val(); logsData=Array.isArray(v)?v:Object.values(v); } });
   </script>
 </body>

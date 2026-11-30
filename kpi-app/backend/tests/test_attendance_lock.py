@@ -70,9 +70,14 @@ with sync_playwright() as p:
     page.add_init_script("sessionStorage.setItem('aegis_auth','true')")
     # Something already recorded inside the closed period, so the test can
     # tell "refused to change it" from "there was nothing there".
-    page.add_init_script("""window.__seed = { attendance: {
-      '2026-12-21': { 'Ajith A': { status: 'wfh' } }
-    } }""")
+    page.add_init_script("""window.__seed = {
+      attendance: { '2026-12-21': { 'Ajith A': { status: 'wfh' } } },
+      // A period closed from the Lock Dates panel, as the database hands it
+      // back. The December fortnight is in the file; this one is not, and the
+      // calendar has to honour both the same way.
+      lockedPeriods: { T1: { from: '2026-12-01', to: '2026-12-04',
+                             why: 'first week signed off' } }
+    }""")
     page.goto("https://example.invalid/attendance/test.html",
               wait_until="domcontentloaded")
     page.wait_for_timeout(1400)
@@ -103,7 +108,7 @@ with sync_playwright() as p:
     # Every day in the span, weekends and Christmas included: they were
     # uneditable already, but the fortnight has to read as one closed block.
     check("the 18th to the 31st are all marked closed",
-          nums == list(range(18, 32)), str(nums))
+          set(range(18, 32)) <= set(nums), str(nums))
     check("each one says why",
           "cannot be edited" in (locked.first.get_attribute("title") or ""),
           locked.first.get_attribute("title"))
@@ -118,8 +123,12 @@ with sync_playwright() as p:
     check("and nothing was written", touched(page) == [], str(touched(page)))
 
     print("\nAn open day in the same month still works")
-    open_cell = page.locator(
-        ".day-cell.day:not(.locked-cell):not(.holiday-cell)").first
+    # A working day, not merely an unlocked one. Weekends carry no class of
+    # their own, so :not(.locked-cell) alone picks up the 5th — a Saturday,
+    # which takes no click because it never had one.
+    open_cell = page.locator(".day-cell.day:not(.locked-cell):not(.holiday-cell)").filter(
+        has=page.locator(".status-rows")).first
+    print("   first open working day:", open_cell.inner_text().split(chr(10))[0])
     open_cell.click()
     page.wait_for_timeout(300)
     check("it selects", page.locator(".day-cell.selected").count() == 1)
@@ -152,6 +161,70 @@ with sync_playwright() as p:
     print(f"   wrote {len(wrote)} days, {len(hit_locked)} of them closed")
     check("it wrote the open half of the month", len(wrote) > 0, str(len(wrote)))
     check("and not one closed day", hit_locked == [], str(hit_locked))
+
+    print("\nA period closed from the panel is honoured like the built-in one")
+    first_week = sorted(n for n in nums if n <= 4)
+    check("its days are locked too", first_week == [1, 2, 3, 4], str(first_week))
+    # Clear what the previous step selected, or "nothing is selected" is
+    # measuring that step rather than this one.
+    page.click("#clearBtn")
+    page.wait_for_timeout(300)
+    second = page.locator(".locked-cell").filter(
+        has=page.locator(".date-num", has_text="2")).first
+    page.evaluate("() => { window.__writes = [] }")
+    second.click(force=True)
+    page.wait_for_timeout(400)
+    check("and clicking one still does nothing",
+          page.locator(".day-cell.selected").count() == 0 and touched(page) == [],
+          f"{page.locator('.day-cell.selected').count()} selected, {touched(page)}")
+
+    print("\nThe panel is behind the password")
+    page.click("#toggleLockBtn")
+    page.wait_for_timeout(400)
+    check("it asks before it opens",
+          page.is_visible("#lockGate") and not page.is_visible("#lockEditor"))
+
+    page.fill("#lockPassword", "nope")
+    page.click("#lockUnlockBtn")
+    page.wait_for_timeout(300)
+    check("a wrong password opens nothing",
+          not page.is_visible("#lockEditor")
+          and "Not that one" in page.inner_text("#lockGateMsg"),
+          page.inner_text("#lockGateMsg"))
+
+    page.fill("#lockPassword", "Whiteshadows")
+    page.click("#lockUnlockBtn")
+    page.wait_for_timeout(500)
+    check("the right one does", page.is_visible("#lockEditor"))
+    listed = page.inner_text("#lockList")
+    check("both closed periods are listed", "2026-12-18" in listed and "2026-12-01" in listed,
+          listed.replace("\n", " | ")[:110])
+    check("the built-in one offers no Remove, because it is in the file",
+          "built in" in listed)
+    check("and the one from the panel does",
+          page.locator("#lockList [data-unlock]").count() == 1,
+          str(page.locator("#lockList [data-unlock]").count()))
+
+    print("\nClosing another period")
+    page.evaluate("() => { window.__writes = [] }")
+    page.fill("#lockFrom", "2026-11-24")
+    page.fill("#lockTo", "2026-11-28")
+    page.fill("#lockWhy", "November signed off")
+    page.click("#lockAddBtn")
+    page.wait_for_timeout(900)
+    wrote = touched(page)
+    check("it is written where everyone reads it, not to this browser",
+          any(w.startswith("lockedPeriods/") for w in wrote), str(wrote))
+    written = page.evaluate("() => (window.__writes || []).filter(w => "
+                            "String(w[0]).startsWith('lockedPeriods/')).map(w => w[1])")
+    check("with the dates and the reason it was given",
+          written and written[0]["from"] == "2026-11-24"
+          and written[0]["to"] == "2026-11-28"
+          and "November" in written[0]["why"], str(written))
+    check("and the activity log says who closed what",
+          any("Locked 2026-11-24" in (v.get("details") or "")
+              for _, v in page.evaluate("() => window.__pushes || []")),
+          str(page.evaluate("() => (window.__pushes || []).map(p => p[1].details)")[-1:]))
 
     check("nothing threw", not errs, "; ".join(errs[:2]))
     page.screenshot(path="/tmp/attendance-lock.png", full_page=True)
