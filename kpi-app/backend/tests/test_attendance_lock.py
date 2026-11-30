@@ -72,11 +72,12 @@ with sync_playwright() as p:
     # tell "refused to change it" from "there was nothing there".
     page.add_init_script("""window.__seed = {
       attendance: { '2026-12-21': { 'Ajith A': { status: 'wfh' } } },
-      // A period closed from the Lock Dates panel, as the database hands it
-      // back. The December fortnight is in the file; this one is not, and the
-      // calendar has to honour both the same way.
-      lockedPeriods: { T1: { from: '2026-12-01', to: '2026-12-04',
-                             why: 'first week signed off' } }
+      // Every closed period comes from the database now — nothing is in the
+      // file. These are the two the calendar has to honour.
+      lockedPeriods: {
+        T1: { from: '2026-12-01', to: '2026-12-04', why: 'first week signed off' },
+        T2: { from: '2026-12-18', to: '2026-12-31', why: 'December 2026 closed' }
+      }
     }""")
     page.goto("https://example.invalid/attendance/test.html",
               wait_until="domcontentloaded")
@@ -199,11 +200,10 @@ with sync_playwright() as p:
     listed = page.inner_text("#lockList")
     check("both closed periods are listed", "2026-12-18" in listed and "2026-12-01" in listed,
           listed.replace("\n", " | ")[:110])
-    check("the built-in one offers no Remove, because it is in the file",
-          "built in" in listed)
-    check("and the one from the panel does",
-          page.locator("#lockList [data-unlock]").count() == 1,
+    check("and every one of them can be reopened, none being fixed in the file",
+          page.locator("#lockList [data-unlock]").count() == 2,
           str(page.locator("#lockList [data-unlock]").count()))
+    check("so nothing reads as built in", "built in" not in listed, listed[:90])
 
     print("\nClosing another period")
     page.evaluate("() => { window.__writes = [] }")
@@ -225,6 +225,39 @@ with sync_playwright() as p:
           any("Locked 2026-11-24" in (v.get("details") or "")
               for _, v in page.evaluate("() => window.__pushes || []")),
           str(page.evaluate("() => (window.__pushes || []).map(p => p[1].details)")[-1:]))
+
+    print("\nWith nothing closed — the state this ships in")
+    # A second page, seeded with no periods at all. This is what the calendar
+    # looks like the moment the built-in fortnight comes out, and it is the
+    # one state a lock feature must not get wrong: everything open, and the
+    # panel saying so rather than looking broken.
+    fresh = b.new_page(viewport={"width": 1400, "height": 1000})
+    fresh.on("dialog", lambda d: d.accept())
+    fresh.route("**/stub/firebase.js", lambda route: route.fulfill(
+        status=200, content_type="application/javascript", body=STUB))
+    fresh.route("https://fonts.googleapis.com/**", lambda r: r.abort())
+    fresh.route("https://cdnjs.cloudflare.com/**", lambda r: r.abort())
+    fresh.route("**/attendance/test.html", lambda route: route.fulfill(
+        status=200, content_type="text/html", body=html))
+    fresh.add_init_script("sessionStorage.setItem('aegis_auth','true')")
+    fresh.goto("https://example.invalid/attendance/test.html",
+               wait_until="domcontentloaded")
+    fresh.wait_for_timeout(1400)
+    for _ in range(36):
+        if fresh.inner_text("#monthYearDisplay").strip() == "December 2026":
+            break
+        fresh.click("#nextMonth")
+        fresh.wait_for_timeout(60)
+    fresh.wait_for_timeout(400)
+    check("December 2026 is entirely open", fresh.locator(".locked-cell").count() == 0,
+          str(fresh.locator(".locked-cell").count()))
+    fresh.click("#toggleLockBtn")
+    fresh.fill("#lockPassword", "Whiteshadows")
+    fresh.click("#lockUnlockBtn")
+    fresh.wait_for_timeout(500)
+    check("and the panel says so rather than showing an empty box",
+          "None yet" in fresh.inner_text("#lockList"), fresh.inner_text("#lockList")[:70])
+    fresh.close()
 
     check("nothing threw", not errs, "; ".join(errs[:2]))
     page.screenshot(path="/tmp/attendance-lock.png", full_page=True)

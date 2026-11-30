@@ -520,16 +520,19 @@
     // locked days out before it writes. A selection made before the lock
     // existed, or carried over from another month, would otherwise walk
     // straight through a check that only lived in the click handler.
-    // Periods closed in the file. These stay whatever the database says,
-    // because a lock that disappears when the connection does is not a lock —
-    // Firebase queues writes made offline and flushes them on reconnect, so a
-    // day edited while the stored periods had not loaded would still land.
-    const BASE_LOCKS = [
-      { from: '2026-12-18', to: '2026-12-31', why: 'December 2026 closed', fixed: true },
-    ];
-    // Periods closed from the Lock Dates panel, kept in the database so they
-    // hold for everyone rather than for whoever set them.
+    // Every closed period now comes from the database, set through the Lock
+    // Dates panel. Nothing is hard-coded: the list is empty and stays that
+    // way unless somebody puts a period back in the file.
+    const BASE_LOCKS = [];
+    // Periods closed from the panel, kept in the database so they hold for
+    // everyone rather than for whoever set them.
     let storedLocks = [];
+    // Whether the database has told us what is closed yet. It matters because
+    // Firebase queues writes made offline and flushes them on reconnect, so a
+    // day edited before this list arrived would still land afterwards — and
+    // with no period in the file there is nothing else to catch it. Until the
+    // list is in, every write is refused rather than risked.
+    let locksLoaded = false;
 
     const allLocks = () => BASE_LOCKS.concat(storedLocks);
 
@@ -541,6 +544,13 @@
     // What a bulk action silently skipped. Saying nothing would leave somebody
     // believing a locked day had been written.
     function reportLocked(keys, what) {
+      // Nothing is written before the closed periods are known. A moment's
+      // wait is cheaper than a write that turns out to have landed on a day
+      // somebody had signed off.
+      if (!locksLoaded) {
+        alert('Still loading which dates are closed. Try again in a moment.');
+        return [];
+      }
       const blocked = keys.filter(isLocked);
       if (blocked.length) {
         alert(`${blocked.length} day${blocked.length === 1 ? '' : 's'} left unchanged — `
@@ -991,6 +1001,10 @@
                        ? `\n${m.kept.length} day${m.kept.length === 1 ? '' : 's'} stay as `
                          + `leave or duty.` : '')
                    + '\n\nGo ahead?')) return;
+      if (!locksLoaded) {
+        alert('Still loading which dates are closed. Try again in a moment.');
+        return;
+      }
       m.hit.forEach(k => set(ref(db, `attendance/${k}/${m.emp}`), { status: stat }));
       // Removing the record, not writing "present" over it: an absent record
       // already means present everywhere else on this page.
@@ -1029,10 +1043,12 @@
       const rows = allLocks();
       box.innerHTML = '<label style="font-size:0.72rem; font-weight:700; display:block;'
                     + ' margin-bottom:6px;">Closed periods</label>'
+        + (rows.length ? '' : '<div style="font-size:0.72rem; color:#6e6e6e;">'
+                            + 'None yet. Nothing on this calendar is closed.</div>')
         + rows.map(p => {
             const span = p.from === p.to ? p.from : `${p.from} → ${p.to}`;
-            // The built-in one has no Remove. It is in the file, and a button
-            // that looked as though it removed it would be lying.
+            // Kept for a period put back in the file: it would have no id to
+            // remove by, and a button that looked as though it did would lie.
             const action = p.fixed
               ? '<span style="color:#9c9c9c; font-size:0.68rem;">built in</span>'
               : `<button data-unlock="${p.id}" title="Open these dates again"
@@ -1147,6 +1163,7 @@
       storedLocks = Object.entries(v).map(([id, p]) => ({ id, ...p }))
         .filter(p => p.from && p.to)
         .sort((a, b) => a.from.localeCompare(b.from));
+      locksLoaded = true;
       renderCalendar(); renderLockList();
     });
     onValue(ref(db,'logs'),s=>{ logsData=[]; if(s.exists()){ const v=s.val(); logsData=Array.isArray(v)?v:Object.values(v); } });
