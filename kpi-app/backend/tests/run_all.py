@@ -56,6 +56,8 @@ TESTS = [
      "every definition already a column, agreeing with the app's own pages"),
     ("SN Master export", "test_sn_master_export.py",
      "the CSV is what the table shows, awkward characters and all"),
+    ("email tracker states", "test_email_tracker_states.py",
+     "everything still in the pipeline, whatever the state is called"),
     ("email calendar", "test_email_sla_calendar.py",
      "the tracker's due dates land where the dashboard's do"),
     ("report locks", "test_report_locks.py",

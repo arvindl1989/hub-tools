@@ -1421,6 +1421,8 @@
     <!-- Ticket Grid -->
     <div class="list-wrap">
       <div class="stat-strip" id="statStrip"></div>
+      <div id="excludedNote" style="display:none; font-size:0.72rem; color:#6e6e6e;
+           margin-top:6px;"></div>
       <div id="ticketGrid" class="ticket-list"></div>
       <div id="emptyMsg" class="empty-msg hidden">
         <i class="fa-solid fa-inbox"></i>
@@ -1734,9 +1736,32 @@
       '_default':        ['New Page Creation', 'Existing Page Updates', 'Press Release', 'Global Journey Deployment', 'Other']
     };
 
-    const ACTIVE_STATES = new Set([
-      'Open', 'Assigned', 'Work in progress', 'In review', 'On Hold', 'Pending Confirmation'
+    // What counts as still in the pipeline.
+    //
+    // This was a list of the six states somebody could think of — Open,
+    // Assigned, Work in progress, In review, On Hold, Pending Confirmation —
+    // and anything else was dropped without a word. ServiceNow has more than
+    // six, and it does not promise the capitalisation either, so a ticket
+    // sitting in "Awaiting info" or "Work In Progress" simply was not here.
+    // Nine in a pipeline showing as one is what that looks like.
+    //
+    // Named the other way round now, and the same way the rest of the app
+    // names it: finished is finished, these three were never work, and
+    // everything else is still in the pipeline whatever it is called.
+    const CLOSED_STATES = new Set([
+      'closed completed', 'closed rejected', 'confirmation completed'
     ]);
+    const NEVER_WORK_STATES = new Set(['cancelled', 'duplicate', 'rejected']);
+
+    const isPipeline = (state) => {
+      const key = String(state || '').trim().toLowerCase();
+      if (!key) return true;          // no state at all is not a reason to hide work
+      return !CLOSED_STATES.has(key) && !NEVER_WORK_STATES.has(key);
+    };
+
+    // What the load left out, so the next unfamiliar state is visible rather
+    // than silent.
+    let excludedStates = {};
 
     const STATE_CLASS = {
       'Open': 's-open',
@@ -1899,8 +1924,13 @@
         // first; it falls back to the baked-in list rather than blocking.
         await loadCalendar();
         const rows = await fetchAndParse(url);
+        excludedStates = {};
+        rows.filter(r => !isPipeline(r['State'])).forEach(r => {
+          const k = String(r['State'] || '').trim() || '(blank)';
+          excludedStates[k] = (excludedStates[k] || 0) + 1;
+        });
         allTickets = rows
-          .filter(r => ACTIVE_STATES.has((r['State'] || '').trim()))
+          .filter(r => isPipeline(r['State']))
           .map(r => {
             const created = parseFlexDate(r['Created']);
             const prefLive = parseFlexDate(r['Preferred Live Date']);
@@ -2068,6 +2098,19 @@
         `<div class="stat${tone ? ' ' + tone : ''}"><span class="stat-num">${v}</span><span class="stat-lab">${label}</span></div>`;
       el.innerHTML = stat(n, 'Showing') + stat(breached, 'Past SLA', breached ? 'warn' : '')
         + stat(hold, 'On hold') + stat(waiting, 'Awaiting approval');
+
+      // What the load left behind, and why. A tracker that hides work without
+      // saying so is how nine tickets read as one for however long it took
+      // somebody to notice.
+      const note = document.getElementById('excludedNote');
+      if (!note) return;
+      const kinds = Object.entries(excludedStates).sort((a, b) => b[1] - a[1]);
+      const total = kinds.reduce((sum, [, c]) => sum + c, 0);
+      note.innerHTML = total
+        ? `${total} finished or cancelled ticket${total === 1 ? '' : 's'} not shown — `
+          + kinds.map(([k, c]) => `${esc(k)} ${c}`).join(' · ')
+        : '';
+      note.style.display = total ? '' : 'none';
     }
 
     function rowHtml(t) {
