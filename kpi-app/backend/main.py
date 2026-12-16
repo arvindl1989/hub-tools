@@ -5827,10 +5827,19 @@ def user_metrics(
         return {**empty, "period_end": period_end.date().isoformat()}
 
     # ── Single pass: everything below is derived from these groupbys ─────────
+    #
+    # One rule holds the page together: a filter changes WHAT is counted, and
+    # only the period, area, frontline and specialist change WHO is counted.
+    # Choosing a service cannot shrink the population, because every reach
+    # figure on the page is a share OF that population — the table below read
+    # 18 of 19 frontlines while the card above it read 15, which is the same
+    # estate counted two ways. So volume comes from `scoped`, which carries the
+    # service filter, and the roster, recency and history come from the reach
+    # frames, which do not.
     g = scoped.groupby("ticket_creator", sort=False)
     counts = g.size()
     # Recency from everything up to the as-of date, not just the window.
-    last_seen = as_of.groupby("ticket_creator", sort=False)["created_date"].max()
+    last_seen = reach_as_of.groupby("ticket_creator", sort=False)["created_date"].max()
 
     def _mode_by_user(src: pd.DataFrame, col: str) -> dict:
         if col not in src.columns:
@@ -5842,10 +5851,13 @@ def user_metrics(
             lambda s: s.value_counts().index[0]
         ).to_dict()
 
-    team_by_user = _mode_by_user(scoped, "team")
-    area_by_user = _mode_by_user(scoped, "area")
+    # Which frontline somebody belongs to is not a fact about one service, and
+    # reading it off the service-filtered rows left everyone who has never
+    # asked for the chosen service filed under Unassigned.
+    team_by_user = _mode_by_user(reach_scoped, "team")
+    area_by_user = _mode_by_user(reach_scoped, "area")
 
-    lg = lifetime.groupby("ticket_creator", sort=False)
+    lg = reach_lifetime.groupby("ticket_creator", sort=False)
     first_seen_all = lg["created_date"].min()
     lifetime_counts = lg.size()
 
@@ -5887,25 +5899,11 @@ def user_metrics(
     # average down towards zero.
     active_in_window = [u for u in users if u["count"] > 0]
 
-    # The same roster, built without the service filter, for the reach boards.
-    # When no service is chosen it is the same list, so this costs nothing in
-    # the common case.
-    if service_filtered:
-        reach_last = reach_as_of.groupby("ticket_creator", sort=False)["created_date"].max()
-        reach_counts = reach_scoped.groupby("ticket_creator", sort=False).size()
-        reach_users = [
-            {"user": name,
-             "frontline": str(team_by_user.get(name) or UNASSIGNED),
-             "area": str(area_by_user.get(name) or UNASSIGNED),
-             "count": int(reach_counts.get(name, 0)),
-             "days_since_last": int((period_end - pd.Timestamp(reach_last[name]).normalize()).days),
-             "first_request_date": None,
-             "lifetime_count": int(reach_counts.get(name, 0))}
-            for name in reach_last.index
-        ]
-        reach_users.sort(key=lambda u: u["count"], reverse=True)
-    else:
-        reach_users = users
+    # The reach boards once built a second roster of their own, because the
+    # first one was narrowed by the service filter and could not carry a reach
+    # question. The roster above is now the whole population under every
+    # filter, so there is one list and one denominator.
+    reach_users = users
 
     total_users = len(users)
     total_requests = int(len(scoped))
@@ -5956,17 +5954,22 @@ def user_metrics(
             out.append(entry)
         return sorted(out, key=lambda r: (-r["requests"], r["name"]))
 
-    has_area = "area" in scoped.columns
-    is_global = scoped["area"].map(_is_global) if has_area else None
-    non_global = scoped[~is_global] if has_area else scoped
-    global_only = scoped[is_global] if has_area else scoped.iloc[0:0]
+    # Counted on the reach frame, which keeps the period, area, frontline and
+    # specialist filters and drops the service one — the same frame the utility
+    # tables below are built from. Taken from `scoped`, the Frontlines card
+    # read 15 under a WCM filter while the table under it read 18 of 19: the
+    # card was counting the frontlines that use WCM and calling them the
+    # estate. A frontline does not stop existing because a service was chosen.
+    has_area = "area" in reach_scoped.columns
+    is_global = reach_scoped["area"].map(_is_global) if has_area else None
+    global_only = reach_scoped[is_global] if has_area else reach_scoped.iloc[0:0]
 
-    areas_list = [a for a in _reach_list("area", scoped) if not _is_global(a["name"])]
+    areas_list = [a for a in _reach_list("area", reach_scoped) if not _is_global(a["name"])]
     # Whether Global's teams are frontlines is a setting, and this list used
     # to ignore it: the card counted the non-Global teams while the service
     # utility table asked ua_config, so the two boards disagreed about how
     # big the estate was.
-    frontlines_list = [t for t in _reach_list("team", scoped)
+    frontlines_list = [t for t in _reach_list("team", reach_scoped)
                        if ua_config.is_frontline(t["name"], t.get("area"))]
     global_teams_list = _reach_list("team", global_only)
 

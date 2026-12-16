@@ -82,4 +82,44 @@ assert len(filt["service_adoption"]["services"]) == 1, \
 assert filt["reach_ignores_service_filter"] is True
 assert base["reach_ignores_service_filter"] is False
 
+print("\nTEST 5 — one baseline, cited the same everywhere")
+# The reported fault: the table read 18 of 19 frontlines while the card above
+# it read 15, because the card counted the frontlines using the chosen service
+# and called that the estate. Every total on the page is the same population
+# under every filter — what the filters change is what is counted, not who is
+# counted, except the period, area, frontline and specialist, which do narrow
+# the population and must narrow every citation of it together.
+for label, params in (("no filter", {}),
+                      ("a period", {"date_from": "2026-01-01", "date_to": "2026-12-31"}),
+                      ("an area", {"area": "EUR"}),
+                      ("a service", {"sub_category": WCM}),
+                      ("a service inside a period",
+                       {"sub_category": WCM, "date_from": "2026-01-01",
+                        "date_to": "2026-12-31"})):
+    d = metrics(**params)
+    su = d["service_utility"]
+    fl_totals = {r["frontlines"]["total"] for r in su} | {
+        k["frontlines"]["total"] for r in su for k in r["sub_services"]}
+    user_totals = {r["users"]["total"] for r in su} | {
+        k["users"]["total"] for r in su for k in r["sub_services"]}
+    card_fl, card_users = d["reach"]["frontlines"], d["total_users"]
+    print(f"  {label:<26} frontlines card {card_fl:>3}  table {sorted(fl_totals)}"
+          f"   users card {card_users:>3}  table {sorted(user_totals)}")
+    assert fl_totals == {card_fl}, (label, "frontline totals disagree", fl_totals, card_fl)
+    assert user_totals == {card_users}, (label, "user totals disagree", user_totals, card_users)
+    # And the list behind the card is as long as the card says it is, so
+    # clicking it cannot show a different estate from the one it counted.
+    assert len(d["reach"]["frontline_list"]) == card_fl, label
+    assert len(d["user_list"]) == card_users, label
+    # Each service row splits that baseline and nothing else: used, plus those
+    # that never asked, plus those that asked but stayed below the bar.
+    for r in su:
+        f, u = r["frontlines"], r["users"]
+        assert f["used"] + len(f["not_used"]) + len(f["below_threshold"]) == f["total"], \
+            (label, r["short"], "frontline rows do not partition the baseline")
+        assert u["used"] + len(u["not_used"]) == u["total"], \
+            (label, r["short"], "user rows do not partition the baseline")
+        assert f["active"] + f["regular"] + f["dormant"] == f["used"], (label, r["short"])
+        assert u["active"] + u["regular"] + u["dormant"] == u["used"], (label, r["short"])
+
 print("\nALL CHECKS PASSED")

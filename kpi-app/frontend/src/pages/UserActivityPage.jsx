@@ -367,15 +367,24 @@ export default function UserActivityPage({ sessionId, onSessionExpired }) {
             sub="Areas with ≥1 request, excluding Global"
             onClick={() => openList('areas')} />
           <MetricCard label="Frontlines"   value={reach.frontlines}
-            sub="Every team with ≥1 request, Global included"
+            sub={service
+              ? 'Every team with ≥1 request — the whole estate, not only the ones using this service'
+              : 'Every team with ≥1 request, Global included'}
             onClick={() => openList('frontlines')} />
         </div>
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 12 }}>
+          {/* The population, not the slice: this is the denominator every rate
+               and every reach table on the page divides by, so it holds still
+               when a service is chosen. How many of them asked for that
+               service is the second line. */}
           <MetricCard label="Total Users" value={metrics.total_users?.toLocaleString()}
             sub={effort
               ? `${Math.round(volume.est_hours ?? 0).toLocaleString()} estimated hours in the active range`
-              : `${volume.total_requests?.toLocaleString() ?? 0} requests in the active range`}
+              : service
+                ? `${(volume.users_in_window ?? 0).toLocaleString()} of them raised this service `
+                  + `— ${volume.total_requests?.toLocaleString() ?? 0} requests in the active range`
+                : `${volume.total_requests?.toLocaleString() ?? 0} requests in the active range`}
             onClick={() => openList('users')} />
           {/* The mean, as asked for. A handful of heavy requestors pull it
               above what a typical user does — the median is in the payload as
