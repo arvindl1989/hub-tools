@@ -1,4 +1,4 @@
-from fastapi import FastAPI, File, UploadFile, HTTPException, Query
+from fastapi import FastAPI, File, UploadFile, HTTPException, Query, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
@@ -431,6 +431,48 @@ TRAINING_SETTINGS: dict = _migrate_people(_load_setting("training_settings", {
 ASSIGNEE_ALIASES: dict[str, str] = _load_setting("assignee_aliases", {})
 
 EXCLUDED_STATES = {"Closed Completed", "Closed Rejected", "Confirmation Completed"}
+
+
+class Scope:
+    """The Dashboard's filters, as one contract every report can take.
+
+    Reports in the KPI section each decided for themselves which filters to
+    accept, and most accepted none: a page could be showing a quarter and one
+    frontline while half its columns answered for the whole estate and all of
+    time. The difference was invisible, because a number with no period on it
+    looks exactly like a number with one.
+
+    Declared once and taken with Depends(), so a new report gets the whole set
+    by asking for `scope` and cannot quietly support three of the five.
+    """
+
+    def __init__(self, date_from: str = "", date_to: str = "", assigned_to: str = "",
+                 team: str = "", area: str = "", sub_category: str = ""):
+        self.date_from = date_from
+        self.date_to = date_to
+        self.assigned_to = assigned_to
+        self.team = team
+        self.area = area
+        self.sub_category = sub_category
+
+    @property
+    def any_dim(self) -> bool:
+        return bool(self.assigned_to or self.team or self.area or self.sub_category)
+
+    def describe(self) -> str:
+        bits = [f"{k} = {v}" for k, v in
+                (("Specialist", self.assigned_to), ("Frontline", self.team),
+                 ("Area", self.area), ("Service", self.sub_category)) if v]
+        return ", ".join(bits) or "none"
+
+
+def _scoped(sid: str, scope: Scope, date_col: str = "created_date") -> pd.DataFrame:
+    """The session narrowed by those filters. The one way a report gets data."""
+    df = _apply_dim_filters(_get_session(sid), assigned_to=scope.assigned_to,
+                            team=scope.team, area=scope.area,
+                            sub_category=scope.sub_category)
+    return _filter_by_range(df, date_col, scope.date_from, scope.date_to)
+
 
 COLUMN_ALIASES: dict[str, list[str]] = {
     "ticket_number":       ["Number", "Ticket Number", "TicketNumber", "Ticket ID", "ID"],
@@ -1464,8 +1506,8 @@ def overview(sid: str, assigned_to: str = '', team: str = '', area: str = '', su
 # ── Monthly created ────────────────────────────────────────────────────────────
 
 @app.get("/api/sessions/{sid}/monthly-created")
-def monthly_created(sid: str):
-    df = _get_session(sid)
+def monthly_created(sid: str, scope: Scope = Depends()):
+    df = _scoped(sid, scope)
     if "created_date" not in df.columns:
         return []
     df2 = df.dropna(subset=["created_date"]).copy()
@@ -1479,8 +1521,8 @@ def monthly_created(sid: str):
 # ── Weekly created vs closed ───────────────────────────────────────────────────
 
 @app.get("/api/sessions/{sid}/weekly-comparison")
-def weekly_comparison(sid: str):
-    df = _get_session(sid)
+def weekly_comparison(sid: str, scope: Scope = Depends()):
+    df = _scoped(sid, scope)
     weeks: dict[str, dict] = {}
 
     if "created_date" in df.columns:
@@ -1504,8 +1546,8 @@ def weekly_comparison(sid: str):
 # ── Weekly by assignee ─────────────────────────────────────────────────────────
 
 @app.get("/api/sessions/{sid}/weekly-by-assignee")
-def weekly_by_assignee(sid: str, assignees: Optional[str] = Query(None)):
-    df = _get_session(sid)
+def weekly_by_assignee(sid: str, assignees: Optional[str] = Query(None), scope: Scope = Depends()):
+    df = _scoped(sid, scope)
     if "created_date" not in df.columns or "assigned_to" not in df.columns:
         return {"weeks": [], "assignees": []}
 
@@ -2286,23 +2328,15 @@ def resolution_time(
 @app.get("/api/sessions/{sid}/priority")
 def priority_tracker(
     sid: str,
-    assigned_to:  Optional[str] = None,
-    sub_category: Optional[str] = None,
     state:        Optional[str] = None,
-    team:         Optional[str] = None,
-    limit: int = Query(500, le=2000),
-):
-    df = _get_session(sid)
+    limit: int = Query(500, le=2000), scope: Scope = Depends()):
+    df = _scoped(sid, scope)
     active = df[df["is_active"]].copy()
 
-    if assigned_to:
-        active = active[active.get("assigned_to",  pd.Series(dtype=str)) == assigned_to]
-    if sub_category:
-        active = active[active.get("sub_category", pd.Series(dtype=str)) == sub_category]
+
     if state:
         active = active[active.get("state",        pd.Series(dtype=str)) == state]
-    if team:
-        active = active[active.get("team",         pd.Series(dtype=str)) == team]
+
 
     active = active.sort_values("priority_score", ascending=False).head(limit)
 
@@ -2368,9 +2402,8 @@ def export_data(
 def team_performance(
     sid: str,
     date_from: Optional[str] = None,
-    date_to:   Optional[str] = None,
-):
-    df = _get_session(sid)
+    date_to:   Optional[str] = None, scope: Scope = Depends()):
+    df = _scoped(sid, scope)
     CLOSED_STATES = {"Closed Completed", "Confirmation Completed"}
     if "assigned_to" not in df.columns:
         return []
@@ -2415,8 +2448,8 @@ def team_performance(
 # ── Backlog age distribution ────────────────────────────────────────────────────
 
 @app.get("/api/sessions/{sid}/backlog-age")
-def backlog_age(sid: str):
-    df = _get_session(sid)
+def backlog_age(sid: str, scope: Scope = Depends()):
+    df = _scoped(sid, scope)
     active = df[df["is_active"]].copy()
     active["ticket_age"] = pd.to_numeric(active.get("ticket_age", pd.Series()), errors="coerce")
 
@@ -2480,8 +2513,8 @@ def update_bandwidth_rates(rates: dict[str, float]):
 # ── Bandwidth tracker ──────────────────────────────────────────────────────────
 
 @app.get("/api/sessions/{sid}/bandwidth")
-def bandwidth_tracker(sid: str):
-    df = _get_session(sid)
+def bandwidth_tracker(sid: str, scope: Scope = Depends()):
+    df = _scoped(sid, scope)
     if "assigned_to" not in df.columns:
         return {"members": [], "rates": BANDWIDTH_RATES, "weekly_capacity": BANDWIDTH_WEEKLY_CAPACITY}
 
@@ -2565,13 +2598,17 @@ AREA_RENAME = {"EU": "EUR"}
 @app.get("/api/sessions/{sid}/utility-rate")
 def utility_rate(
     sid: str,
-    date_from:   Optional[str] = None,
-    date_to:     Optional[str] = None,
-    assigned_to: Optional[str] = None,
     service:     Optional[str] = None,   # one of BAU_SERVICES_DISPLAY or ""
     mode:        str = "all",            # "all" | "closed"
+    scope: Scope = Depends(),
 ):
-    df = _get_session(sid)
+    # The body below was written against loose parameters. Bound from the
+    # shared contract rather than rewritten, so the only thing that changed is
+    # that area, frontline and service now reach it too.
+    date_from, date_to = scope.date_from or None, scope.date_to or None
+    assigned_to = scope.assigned_to or None
+    df = _apply_dim_filters(_get_session(sid), team=scope.team, area=scope.area,
+                            sub_category=scope.sub_category)
 
     filter_options: dict = {
         "assignees": sorted(df["assigned_to"].dropna().unique().tolist()) if "assigned_to" in df.columns else [],
@@ -4430,7 +4467,7 @@ def dashboard_export(sid: str, date_from: str = "", date_to: str = "",
 
 @app.get("/api/sessions/{sid}/growth-forecast")
 def growth_forecast(sid: str, growth: float = 10.0, base_year: Optional[int] = None,
-                    target_year: Optional[int] = None):
+                    target_year: Optional[int] = None, scope: Scope = Depends()):
     """Three years month by month, next year at a growth rate, and whether the
     people pointed at each service have the hours for it.
 
@@ -4445,7 +4482,9 @@ def growth_forecast(sid: str, growth: float = 10.0, base_year: Optional[int] = N
     whole model, and the page says so: if the team is reorganised, the split
     moves and this is worth nothing.
     """
-    df = _get_session(sid)
+    df = _apply_dim_filters(_get_session(sid), assigned_to=scope.assigned_to,
+                            team=scope.team, area=scope.area,
+                            sub_category=scope.sub_category)
     blank = {"years": [], "monthly": [], "year_totals": {}, "by_service": [],
              "capacity": {}, "seasonality": [], "users": {}, "yoy": []}
     if "created_date" not in df.columns:
@@ -4647,7 +4686,7 @@ def growth_forecast(sid: str, growth: float = 10.0, base_year: Optional[int] = N
 # ── One screen's worth of volume, for the 3D board ────────────────────────────
 
 @app.get("/api/sessions/{sid}/kpi-3d")
-def kpi_3d(sid: str, months: int = 12):
+def kpi_3d(sid: str, months: int = 12, scope: Scope = Depends()):
     """Everything the 3D dashboard draws, in one call.
 
     The page is meant for a room, not a desk: it opens, it turns, and someone
@@ -4660,7 +4699,7 @@ def kpi_3d(sid: str, months: int = 12):
     be a hole in the landscape, not a missing column that silently shortens
     the axis.
     """
-    df = _get_session(sid)
+    df = _scoped(sid, scope)
     blank = {"months": [], "areas": [], "grid": [], "max": 0, "headline": {},
              "trend": [], "services": []}
     if "created_date" not in df.columns:

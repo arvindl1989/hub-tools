@@ -21,15 +21,19 @@ const INIT_FILTERS = { assigned_to: '', team: '', area: '', sub_category: '' }
 
 // Widgets retired from the main Dashboard during the KPI section overhaul —
 // same data, same logic, just relocated here under Experimental Reports.
-export default function DashboardExtrasPage({ sessionId, onSessionExpired }) {
+export default function DashboardExtrasPage({ sessionId, onSessionExpired, scope = {} }) {
   const [overview,    setOverview]    = useState(null)
   const [bySpecialist,setBySpecialist]= useState({ rows: [], sub_categories: [] })
   const [inflow,      setInflow]      = useState({ rows: [], sub_categories: [] })
   const [outflow,     setOutflow]     = useState({ rows: [], sub_categories: [] })
   const [backlogAge,  setBacklogAge]  = useState([])
 
-  const [filters, setFilters] = useState(INIT_FILTERS)
-  const [range,   setRange]   = useState({ from: '', to: '' })
+  // Opens on the section's filters; its own bar still narrows from there.
+  // Starting empty under a section filter is how half a page ends up
+  // answering for the whole estate while the other half answers the question.
+  const [filters, setFilters] = useState({ ...INIT_FILTERS, ...(scope.filters || {}) })
+  const [range,   setRange]   = useState({ from: scope.range?.from ?? '',
+                                           to: scope.range?.to ?? '' })
 
   const onErr = useCallback((err) => { if (err.sessionExpired) onSessionExpired() }, [onSessionExpired])
 

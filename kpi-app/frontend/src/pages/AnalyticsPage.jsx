@@ -41,9 +41,21 @@ const COLOR = {
 
 // ── Hooks ─────────────────────────────────────────────────────────────────────
 
-function useSection(dimKeys = []) {
-  const [range,   setRange]   = useState({ from: '', to: '' })
-  const [filters, setFilters] = useState(Object.fromEntries(dimKeys.map((k) => [k, ''])))
+// Each card on this page keeps its own period and dimensions so one can be
+// drilled into without disturbing the rest. They used to start empty, which
+// meant a page opened under a section filter showed some cards for the
+// selection and the others for the whole estate, with nothing on screen saying
+// which was which — and that is what a reader took for the report.
+//
+// They start from the section's filters now. The page remounts when those
+// change, so seeding the initial state is the whole of it: every card opens on
+// the selection, and narrowing one afterwards is still a card-level decision.
+function useSection(dimKeys = [], scope = {}) {
+  const seedF = Object.fromEntries(
+    dimKeys.map((k) => [k, scope.filters?.[k] ?? '']))
+  const [range,   setRange]   = useState({ from: scope.range?.from ?? '',
+                                           to: scope.range?.to ?? '' })
+  const [filters, setFilters] = useState(seedF)
   return { range, setRange, filters, setFilters }
 }
 
@@ -58,21 +70,22 @@ function useRefetch(fn, set, onErr, deps) {
 
 // ── Page ──────────────────────────────────────────────────────────────────────
 
-export default function AnalyticsPage({ sessionId, onSessionExpired }) {
+export default function AnalyticsPage({ sessionId, onSessionExpired, scope = {} }) {
   const [overview,      setOverview]      = useState(null)
   const [monthly,       setMonthly]       = useState([])
   const [weekly,        setWeekly]        = useState([])
   const [weeklyAss,     setWeeklyAss]     = useState({ weeks: [], assignees: [] })
   const [backlogAge,    setBacklogAge]    = useState([])
-  const [teamPerfRange, setTeamPerfRange] = useState({ from: '', to: '' })
+  const [teamPerfRange, setTeamPerfRange] = useState(
+    { from: scope.range?.from ?? '', to: scope.range?.to ?? '' })
 
-  const kpiCards  = useSection(['assigned_to', 'team', 'area', 'sub_category'])
-  const inflow    = useSection(['assigned_to', 'team', 'area', 'sub_category'])
-  const slaperf   = useSection(['assigned_to', 'team', 'area', 'sub_category'])
-  const restime   = useSection(['assigned_to', 'team', 'area', 'sub_category'])
-  const byArea    = useSection(['team', 'sub_category', 'assigned_to'])
-  const byTeam    = useSection(['area', 'sub_category', 'assigned_to'])
-  const byCreator = useSection(['team', 'area', 'sub_category'])
+  const kpiCards  = useSection(['assigned_to', 'team', 'area', 'sub_category'], scope)
+  const inflow    = useSection(['assigned_to', 'team', 'area', 'sub_category'], scope)
+  const slaperf   = useSection(['assigned_to', 'team', 'area', 'sub_category'], scope)
+  const restime   = useSection(['assigned_to', 'team', 'area', 'sub_category'], scope)
+  const byArea    = useSection(['team', 'sub_category', 'assigned_to'], scope)
+  const byTeam    = useSection(['area', 'sub_category', 'assigned_to'], scope)
+  const byCreator = useSection(['team', 'area', 'sub_category'], scope)
 
   const [inflowData,      setInflowData]      = useState([])
   const [projectionData,  setProjectionData]  = useState(null)

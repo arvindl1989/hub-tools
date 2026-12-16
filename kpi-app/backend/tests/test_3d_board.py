@@ -164,6 +164,11 @@ with sync_playwright() as p:
     # at — so there is nothing to hold before clicking into it.
     page.wait_for_timeout(400)
 
+    # The section's filter bar sits above the board, so the canvas now starts
+    # below the fold: without this the clicks below land past the bottom of the
+    # viewport and select nothing.
+    page.locator("canvas").scroll_into_view_if_needed()
+    page.wait_for_timeout(300)
     box = page.locator("canvas").bounding_box()
     picked = None
     # Where a slab lands on screen depends on the camera, so several points

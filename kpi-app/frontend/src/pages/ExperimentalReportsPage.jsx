@@ -1,4 +1,7 @@
-import { lazy, Suspense, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
+import { getOverview, setReportScope, clearReportScope } from '../api'
+import DashboardFilters from '../components/DashboardFilters'
+import { stickyFilterCard } from '../components/KoneUI'
 import PriorityPage        from './PriorityPage'
 import AnalyticsPage       from './AnalyticsPage'
 import BandwidthPage       from './BandwidthPage'
@@ -25,8 +28,41 @@ const REPORTS = [
   { id: 'three-d',     label: '3D Board',          icon: <CubeIcon /> },
 ]
 
+const INIT_FILTERS = { assigned_to: '', team: '', area: '', sub_category: '' }
+
 export default function ExperimentalReportsPage({ sessionId, onSessionExpired, onBack, initialReport }) {
   const [active, setActive] = useState(initialReport ?? 'priority')
+
+  // One bar for the whole section. Every report below reads the same period
+  // and the same dimensions, because a page where some columns answer for the
+  // selection and others for everything is not a report, it is a trap.
+  const [filters, setFilters] = useState(INIT_FILTERS)
+  const [range, setRange] = useState({ from: '', to: '' })
+  const [overview, setOverview] = useState(null)
+
+  useEffect(() => {
+    if (!sessionId) return
+    getOverview(sessionId).then(setOverview).catch(() => {})
+  }, [sessionId])
+
+  // Set during render, not in an effect. React runs a child's effects before
+  // its parent's, so a scope set in an effect here was always one beat behind:
+  // the reports below had already fired their requests with the previous
+  // filters, and only the few that take the scope as a prop showed the new
+  // ones. Assigning it here is idempotent and happens before any child mounts.
+  setReportScope({ ...filters, date_from: range.from, date_to: range.to })
+
+  // Cleared on the way out, so the scope belongs to this section and leaves
+  // with it rather than following the reader back to the Dashboard.
+  useEffect(() => clearReportScope, [])
+
+  const onFilter = (key, value) => {
+    if (key === '__reset__') { setFilters(INIT_FILTERS); return }
+    setFilters(f => ({ ...f, [key]: value }))
+  }
+
+  // The reports fetch on mount, so a filter change has to remount them.
+  const scopeKey = JSON.stringify([filters, range])
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -51,6 +87,12 @@ export default function ExperimentalReportsPage({ sessionId, onSessionExpired, o
             Legacy and in-progress views, still fed by the same connected sheet.
           </p>
         </div>
+      </div>
+
+      {/* One filter bar, governing every report below it */}
+      <div style={stickyFilterCard}>
+        <DashboardFilters overview={overview} filters={filters} range={range}
+                          onFilter={onFilter} onRange={setRange} />
       </div>
 
       {/* Report pills */}
@@ -78,15 +120,15 @@ export default function ExperimentalReportsPage({ sessionId, onSessionExpired, o
       </div>
 
       <div>
-        {active === 'priority'     && <PriorityPage        sessionId={sessionId} onSessionExpired={onSessionExpired} />}
-        {active === 'analytics'    && <AnalyticsPage        sessionId={sessionId} onSessionExpired={onSessionExpired} />}
-        {active === 'bandwidth'    && <BandwidthPage        sessionId={sessionId} onSessionExpired={onSessionExpired} />}
-        {active === 'insights'     && <InsightsPage         sessionId={sessionId} onSessionExpired={onSessionExpired} />}
-        {active === 'utility-rate' && <UtilityRatePage      sessionId={sessionId} onSessionExpired={onSessionExpired} />}
-        {active === 'extras'       && <DashboardExtrasPage  sessionId={sessionId} onSessionExpired={onSessionExpired} />}
-        {active === 'growth'       && <GrowthForecastPage   sessionId={sessionId} onSessionExpired={onSessionExpired} />}
-        {active === 'service2'     && <Service2Page />}
-        {active === 'sla'          && <SlaPage />}
+        {active === 'priority'     && <PriorityPage key={scopeKey}        sessionId={sessionId} onSessionExpired={onSessionExpired} />}
+        {active === 'analytics'    && <AnalyticsPage key={scopeKey}        scope={{ filters, range }} sessionId={sessionId} onSessionExpired={onSessionExpired} />}
+        {active === 'bandwidth'    && <BandwidthPage key={scopeKey}        sessionId={sessionId} onSessionExpired={onSessionExpired} />}
+        {active === 'insights'     && <InsightsPage key={scopeKey}         sessionId={sessionId} onSessionExpired={onSessionExpired} />}
+        {active === 'utility-rate' && <UtilityRatePage key={scopeKey}      sessionId={sessionId} onSessionExpired={onSessionExpired} />}
+        {active === 'extras'       && <DashboardExtrasPage key={scopeKey}  scope={{ filters, range }} sessionId={sessionId} onSessionExpired={onSessionExpired} />}
+        {active === 'growth'       && <GrowthForecastPage key={scopeKey}   sessionId={sessionId} onSessionExpired={onSessionExpired} />}
+        {active === 'service2'     && <Service2Page key={scopeKey} />}
+        {active === 'sla'          && <SlaPage key={scopeKey} />}
         {active === 'three-d'      && (
           <Suspense fallback={
             <div style={{ background: '#fff', border: '1px solid #e8e2d6', borderRadius: 12,
@@ -95,7 +137,7 @@ export default function ExperimentalReportsPage({ sessionId, onSessionExpired, o
               Loading the 3D board…
             </div>
           }>
-            <ThreeDDashboardPage sessionId={sessionId} onSessionExpired={onSessionExpired} />
+            <ThreeDDashboardPage key={scopeKey} sessionId={sessionId} onSessionExpired={onSessionExpired} />
           </Suspense>
         )}
       </div>

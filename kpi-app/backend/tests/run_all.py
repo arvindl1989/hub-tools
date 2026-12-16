@@ -50,6 +50,8 @@ TESTS = [
      "the survey scored, and joined to the tickets behind it"),
     ("NPI page", "test_npi_page.py",
      "every count opens its people, and every column sorts"),
+    ("report scope", "test_report_scope.py",
+     "one filter bar for the section, reaching every report below it"),
     ("dashboard export", "test_dashboard_export.py",
      "the period as a workbook, covering exactly what the page covers"),
     ("Power BI model", "test_powerbi_model.py",

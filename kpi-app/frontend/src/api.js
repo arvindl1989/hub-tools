@@ -2,6 +2,37 @@ import axios from 'axios'
 
 const client = axios.create({ baseURL: (import.meta.env.VITE_API_URL ?? '') + '/api' })
 
+// ── The report scope ─────────────────────────────────────────────────────────
+// The Experimental Reports section has one filter bar for ten pages, each of
+// which makes its own calls — twenty-five of them between them. Threading the
+// filters through every one was how they came to disagree in the first place:
+// a page could be showing a quarter and one frontline while half its columns
+// answered for the whole estate and all of time, and nothing on screen said
+// which.
+//
+// So the section sets the scope once and the client attaches it. Deliberately
+// narrow: it applies only to session endpoints, only while the section that
+// set it is mounted, and never overrides a parameter the caller passed. A page
+// that wants an unfiltered denominator still gets one by asking for it.
+let reportScope = {}
+
+export function setReportScope(scope) {
+  reportScope = Object.fromEntries(
+    Object.entries(scope || {}).filter(([, v]) => v !== '' && v != null))
+}
+export function clearReportScope() { reportScope = {} }
+
+client.interceptors.request.use((config) => {
+  const keys = Object.keys(reportScope)
+  if (!keys.length || !config.url?.includes('/sessions/')) return config
+  const given = config.params || {}
+  // The caller wins. An explicit empty string is a decision too — it means
+  // "all of them" — so only a key that is absent is filled in.
+  config.params = { ...reportScope, ...given }
+  for (const k of keys) if (k in given) config.params[k] = given[k]
+  return config
+})
+
 client.interceptors.response.use(
   (r) => r,
   (err) => {
